@@ -32,18 +32,43 @@ Apple Home).
 - Home Assistant 2026.10 or later.
 - The lock paired with the HomeKit Device integration.
 
+### Locking over Thread
+
 Locking and unlocking a HomeKit lock over **Thread** needs a fix in aiohomekit
-([Jc2k/aiohomekit#593](https://github.com/Jc2k/aiohomekit/issues/593)). That is
-separate from this integration -- access code management works without it --
-until a Home Assistant release includes that fix, it can be applied to a
-running install with a small patch script (`apply_timed_write_fix.py`).
+([Jc2k/aiohomekit#593](https://github.com/Jc2k/aiohomekit/issues/593), fixed by
+[Jc2k/aiohomekit#672](https://github.com/Jc2k/aiohomekit/pull/672)). Access code
+management works without it, but until a Home Assistant release includes that
+fix, [`scripts/apply_timed_write_fix.py`](scripts/apply_timed_write_fix.py)
+patches it into a running install. On Home Assistant OS, copy it to `/config`
+and run it from the SSH add-on (protection mode off):
+
+```bash
+docker exec homeassistant python3 /config/apply_timed_write_fix.py
+```
+
+Then restart Home Assistant. Run it again after every Home Assistant update.
+`--check` reports the status and `--revert` restores the original file.
 
 ## Installation
 
+### HACS
+
+[![Open your Home Assistant instance and open this repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=lnxsrt&repository=homekit_access_codes&category=integration)
+
+Or manually: in HACS, open the menu (top right) > **Custom repositories**, add
+`https://github.com/lnxsrt/homekit_access_codes` with type **Integration**,
+then download **HomeKit Access Codes**.
+
+### Manual
+
 Copy `custom_components/homekit_access_codes` into your Home Assistant
-`config/custom_components/` folder, or add this repository to HACS as a custom
-repository. Restart Home Assistant, then add **HomeKit Access Codes** from
-Settings > Devices & services.
+`config/custom_components/` folder.
+
+### Setup
+
+Restart Home Assistant, then add **HomeKit Access Codes** from
+Settings > Devices & services. If several locks support access codes you are
+asked which one; add the integration once per lock.
 
 ## Notes
 
