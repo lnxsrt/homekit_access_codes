@@ -16,16 +16,18 @@ the Access Code service should work; reports welcome.
   **Refresh access codes** button.
 - Each code on the lock appears as an entry under the lock on the integration
   page. **Add access code** there programs a new code; deleting an entry removes
-  that code from the lock. Codes added from Apple Home or the keypad are picked
-  up as "Code N" and can be renamed.
+  that code from the lock. Codes that were already on the lock, or that were
+  added outside Home Assistant, are picked up as "Code N" and can be renamed.
 - Codes themselves are never stored by Home Assistant: only a name and the
   lock's identifier for each one.
 - Service actions for scripting and diagnostics: `discover`, `get_config`,
   `list_codes`, `read_code`, `add_code`, `remove_code`, `refresh`.
 
-The lock is polled only after changes made here, unless you set a polling
-interval in the integration's options (useful if codes are also managed from
-Apple Home).
+The code list is re-read after every change made here, and not otherwise
+unless you set a polling interval in the integration's options. Polling is only
+worth it if codes can change outside Home Assistant, for example from the
+lock's keypad or the manufacturer's app, if your lock supports that. Once Home
+Assistant holds the lock's HomeKit pairing, Apple Home can't manage its codes.
 
 ## Requirements
 

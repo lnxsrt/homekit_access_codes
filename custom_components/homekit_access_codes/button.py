@@ -31,7 +31,7 @@ async def async_setup_entry(
 class RefreshAccessCodesButton(AccessCodeEntity, ButtonEntity):
     """Re-read the code inventory from the lock.
 
-    Useful when codes are also managed from Apple Home, or after the lock has
+    Useful when codes may have changed outside Home Assistant, or after the lock has
     been unreachable. Polling is off by default so this is the manual path.
     """
 

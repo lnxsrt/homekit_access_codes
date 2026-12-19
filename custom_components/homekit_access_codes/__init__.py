@@ -96,8 +96,8 @@ def _subentry_identifiers(entry: AccessCodesConfigEntry) -> dict[str, int | None
 def _async_reconcile_subentries(hass: HomeAssistant, entry: AccessCodesConfigEntry) -> None:
     """Give every code on the lock a subentry.
 
-    The lock is the source of truth. Codes added from Apple Home or the keypad,
-    or present before this integration was set up, are adopted with a generic
+    The lock is the source of truth. Codes added outside Home Assistant, or
+    present before this integration was set up, are adopted with a generic
     name the user can rename. Subentries whose identifier is no longer on the
     lock are deliberately left alone -- deleting someone's labels because a read
     came back short would be far worse than showing a stale one.

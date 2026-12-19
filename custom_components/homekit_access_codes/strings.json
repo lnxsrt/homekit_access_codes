@@ -18,7 +18,7 @@
     "step": {
       "init": {
         "title": "Options",
-        "description": "Codes are re-read automatically after you add or remove one. Set an interval only if codes are also managed from Apple Home.",
+        "description": "Codes are re-read automatically after you add or remove one. Set an interval only if codes can also change outside Home Assistant, for example from the lock's keypad or the manufacturer's app.",
         "data": {
           "scan_interval": "Polling interval"
         },
