@@ -7,7 +7,7 @@ to list, read, add and remove keypad access codes on a lock.
 Protocol reference: https://github.com/rednblkx/homekit-lock-access-code
 (reverse engineered, so treat edge cases with suspicion).
 
-Relevant characteristics on the ThorBolt MK1:
+Example layout (ThorBolt MK1; iids differ between accessories):
     service 16384  00000260  Access Code
       iid   16387  00000261  Supported Configuration   (pr)
       iid   16388  00000262  Control Point             (pr, pw)
@@ -17,8 +17,8 @@ Relevant characteristics on the ThorBolt MK1:
 
 from __future__ import annotations
 
-import enum
 from dataclasses import dataclass
+import enum
 
 from aiohomekit.protocol.tlv import TLV
 
@@ -158,9 +158,7 @@ def encode_identifier(identifier: int, width: int = 4) -> bytes:
 
 
 def encode_read_request(identifiers: list[int], width: int = 4) -> bytes:
-    inner = [
-        _tlv(T_REQUEST, _tlv(T_IDENTIFIER, encode_identifier(i, width))) for i in identifiers
-    ]
+    inner = [_tlv(T_REQUEST, _tlv(T_IDENTIFIER, encode_identifier(i, width))) for i in identifiers]
     return _tlv(T_OPERATION, bytes([Operation.READ])) + SEPARATOR.join(inner)
 
 
@@ -196,8 +194,11 @@ def decode_response(data: bytes) -> tuple[Operation | None, list[AccessCode]]:
     codes: list[AccessCode] = []
 
     for type_, value in TLV.decode_bytes(bytes(data)):
-        if type_ == T_OPERATION:
-            operation = Operation(value[0])
+        if type_ == T_OPERATION and value:
+            try:
+                operation = Operation(value[0])
+            except ValueError:
+                operation = None
         elif type_ == T_RESPONSE:
             codes.append(_decode_entry(bytes(value)))
 
@@ -215,8 +216,15 @@ def _decode_entry(buf: bytes) -> AccessCode:
         identifier=int.from_bytes(bytes(identifier), "little"),
         code=bytes(raw_code).decode("ascii", errors="replace") if raw_code else None,
         flags=int.from_bytes(bytes(raw_flags), "little") if raw_flags is not None else None,
-        status=StatusCode(bytes(raw_status)[0]) if raw_status else None,
+        status=_status(bytes(raw_status)[0]) if raw_status else None,
     )
+
+
+def _status(value: int) -> StatusCode:
+    try:
+        return StatusCode(value)
+    except ValueError:
+        return StatusCode.UNKNOWN
 
 
 def decode_supported_configuration(data: bytes) -> SupportedConfiguration:

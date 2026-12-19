@@ -1,104 +1,42 @@
+discover:
+
 get_config:
-  name: Get access code configuration
-  description: >-
-    Read the lock's Access Code supported configuration (code length limits and
-    maximum number of codes). Read-only.
   fields:
-    device:
-      name: Device
-      description: Part of the HomeKit device name. Omit if you only have one lock.
+    device: &device
       required: false
-      example: ThorBolt
       selector:
-        text:
+        device:
+          filter:
+            integration: homekit_controller
 
 list_codes:
-  name: List access codes
-  description: >-
-    List the access codes currently stored on the lock. Exercises HAP
-    write-with-response against the Access Code Control Point.
   fields:
-    device:
-      name: Device
-      description: Part of the HomeKit device name. Omit if you only have one lock.
-      required: false
-      example: ThorBolt
-      selector:
-        text:
+    device: *device
 
-discover:
-  name: Discover HomeKit devices
-  description: >-
-    List every HomeKit device Home Assistant knows about and whether it exposes
-    an Access Code service. Diagnostic only, makes no changes.
+read_code:
+  fields:
+    identifier: &identifier
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 0
+          max: 4294967295
+          mode: box
+    device: *device
 
 add_code:
-  name: Add access code
-  description: >-
-    Program a new keypad access code onto the lock. The lock assigns and returns
-    an identifier, which you need in order to remove the code later.
   fields:
     code:
-      name: Code
-      description: Digits only, within the lock's configured length limits.
       required: true
       example: "482915"
       selector:
         text:
-    device:
-      name: Device
-      description: Part of the HomeKit device name. Omit if you only have one lock.
-      required: false
-      selector:
-        text:
+    device: *device
 
 remove_code:
-  name: Remove access code
-  description: >-
-    Delete an access code by its identifier. Run List access codes first to find
-    the identifier you want.
   fields:
-    identifier:
-      name: Identifier
-      description: The identifier reported by List access codes or Add access code.
-      required: true
-      example: 0
-      selector:
-        number:
-          min: 0
-          max: 255
-          mode: box
-    device:
-      name: Device
-      description: Part of the HomeKit device name. Omit if you only have one lock.
-      required: false
-      selector:
-        text:
-
-read_code:
-  name: Read access code
-  description: >-
-    Read the details of one access code by identifier. Some locks return only
-    identifiers from List, and disclose the code itself here.
-  fields:
-    identifier:
-      name: Identifier
-      description: The identifier reported by List access codes.
-      required: true
-      example: 0
-      selector:
-        number:
-          min: 0
-          max: 65535
-          mode: box
-    device:
-      name: Device
-      description: Part of the HomeKit device name. Omit if you only have one lock.
-      required: false
-      selector:
-        text:
+    identifier: *identifier
+    device: *device
 
 refresh:
-  name: Refresh access code sensors
-  description: >-
-    Re-read the code inventory from every lock and update the sensors. Read-only.

@@ -1,0 +1,208 @@
+"""Fixtures: a fake homekit_controller device backed by a fake lock."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Generator
+from types import SimpleNamespace
+from typing import Any
+
+from aiohomekit.model import Accessories
+from aiohomekit.protocol.tlv import HAP_TLV, TLV
+from homeassistant.components.homekit_controller.const import IDENTIFIER_ACCESSORY_ID, KNOWN_DEVICES
+from homeassistant.const import CONF_SCAN_INTERVAL
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.homekit_access_codes import access_code as ac
+from custom_components.homekit_access_codes.const import CONF_HKID, DOMAIN
+
+HKID = "AA:BB:CC:DD:EE:FF"
+AID = 1
+CONFIG_IID = 16387
+CONTROL_IID = 16388
+STATE_IID = 16389
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations: None) -> Generator[None]:
+    yield
+
+
+def accessories(name: str = "Front Door", model: str = "MK1", access_codes: bool = True) -> Accessories:
+    services: list[dict[str, Any]] = [
+        {
+            "iid": 1,
+            "type": "3E",
+            "characteristics": [
+                {"iid": 2, "type": "23", "perms": ["pr"], "format": "string", "value": name},
+                {
+                    "iid": 3,
+                    "type": "20",
+                    "perms": ["pr"],
+                    "format": "string",
+                    "value": "Sleekpoint Innovations",
+                },
+                {"iid": 4, "type": "21", "perms": ["pr"], "format": "string", "value": model},
+                {"iid": 5, "type": "30", "perms": ["pr"], "format": "string", "value": "SN123"},
+                {"iid": 6, "type": "52", "perms": ["pr"], "format": "string", "value": "0.13.76"},
+                {"iid": 7, "type": "14", "perms": ["pw"], "format": "bool"},
+            ],
+        }
+    ]
+    if access_codes:
+        services.append(
+            {
+                "iid": 16384,
+                "type": "260",
+                "characteristics": [
+                    {"iid": CONFIG_IID, "type": "261", "perms": ["pr"], "format": "tlv8"},
+                    {"iid": CONTROL_IID, "type": "262", "perms": ["pr", "pw"], "format": "tlv8"},
+                    {"iid": STATE_IID, "type": "263", "perms": ["pr", "ev"], "format": "uint16"},
+                ],
+            }
+        )
+    return Accessories.from_list([{"aid": AID, "services": services}])
+
+
+class FakeLock:
+    """Speaks the Access Code control point protocol like a ThorBolt MK1.
+
+    LIST returns identifiers only (no code, no status), identifiers are 4-byte
+    little-endian, and the lock advertises 4-8 digits and 50 codes.
+    """
+
+    def __init__(self) -> None:
+        self.codes: dict[int, str] = {}
+        self.state = 0
+        self.requests: list[tuple[int, bytes]] = []
+
+    def supported_configuration(self) -> bytes:
+        return (
+            ac._tlv(1, b"\x01")
+            + ac._tlv(2, b"\x04")
+            + ac._tlv(3, b"\x08")
+            + ac._tlv(4, (50).to_bytes(2, "little"))
+        )
+
+    def handle(self, payload: bytes) -> bytes:
+        fields = TLV.decode_bytes(payload)
+        op = ac.Operation(bytes(fields[0][1])[0])
+        self.requests.append((op, payload))
+        requests = [dict(TLV.decode_bytes(bytes(v))) for t, v in fields if t == ac.T_REQUEST]
+
+        def ident(i: int) -> bytes:
+            return ac._tlv(ac.T_IDENTIFIER, i.to_bytes(4, "little"))
+
+        def status(s: ac.StatusCode) -> bytes:
+            return ac._tlv(ac.T_STATUS, bytes([s]))
+
+        entries: list[bytes] = []
+        if op == ac.Operation.LIST:
+            entries = [ident(i) for i in sorted(self.codes)]
+        elif op == ac.Operation.ADD:
+            code = bytes(requests[0][ac.T_ACCESS_CODE]).decode()
+            if code in self.codes.values():
+                entries = [status(ac.StatusCode.DUPLICATE_CODE)]
+            else:
+                new_id = max(self.codes, default=0) + 1
+                self.codes[new_id] = code
+                self.state += 1
+                entries = [ident(new_id) + status(ac.StatusCode.SUCCESS)]
+        elif op in (ac.Operation.READ, ac.Operation.REMOVE):
+            raw = bytes(requests[0][ac.T_IDENTIFIER])
+            identifier = int.from_bytes(raw, "little")
+            if len(raw) != 4 or identifier not in self.codes:
+                entries = [ac._tlv(ac.T_IDENTIFIER, raw) + status(ac.StatusCode.DOES_NOT_EXIST)]
+            elif op == ac.Operation.READ:
+                entries = [
+                    ident(identifier)
+                    + ac._tlv(ac.T_ACCESS_CODE, self.codes[identifier].encode())
+                    + status(ac.StatusCode.SUCCESS)
+                ]
+            else:
+                del self.codes[identifier]
+                self.state += 1
+                entries = [ident(identifier) + status(ac.StatusCode.SUCCESS)]
+
+        body = ac._tlv(ac.T_OPERATION, bytes([op])) + ac.SEPARATOR.join(
+            ac._tlv(ac.T_RESPONSE, e) for e in entries
+        )
+        return body
+
+
+class FakeEncryptionContext:
+    def __init__(self, lock: FakeLock) -> None:
+        self.lock = lock
+
+    async def post_all(self, opcode: Any, iids: list[int], data: list[bytes]) -> list[bytes]:
+        assert iids == [CONTROL_IID]
+        request = dict(TLV.decode_bytes(bytes(data[0])))
+        assert bytes(request[HAP_TLV.kTLVHAPParamParamReturnResponse]) == b"\x01"
+        response = self.lock.handle(bytes(request[HAP_TLV.kTLVHAPParamValue]))
+        return [TLV.encode_list([(HAP_TLV.kTLVHAPParamValue, response)])]
+
+
+class FakeCoAPPairing:
+    def __init__(self, lock: FakeLock, accs: Accessories) -> None:
+        self.lock = lock
+        self.accessories = accs
+        self.transport = SimpleNamespace(value="coap")
+        self.connection = SimpleNamespace(enc_ctx=FakeEncryptionContext(lock))
+
+    async def _ensure_connected(self) -> None:
+        await asyncio.sleep(0)
+
+    async def get_characteristics(self, chars: Any) -> dict[tuple[int, int], dict[str, Any]]:
+        out = {}
+        for aid, iid in chars:
+            if iid == CONFIG_IID:
+                out[(aid, iid)] = {"value": self.lock.supported_configuration()}
+            elif iid == STATE_IID:
+                out[(aid, iid)] = {"value": self.lock.state}
+        return out
+
+
+@pytest.fixture
+def fake_lock() -> FakeLock:
+    return FakeLock()
+
+
+@pytest.fixture
+def homekit_device(hass: HomeAssistant, fake_lock: FakeLock) -> SimpleNamespace:
+    """A loaded homekit_controller device for the lock, with its registry entries."""
+    # Pretend homekit_controller is set up so it is not loaded for real.
+    hass.config.components.add("homekit_controller")
+    hk_entry = MockConfigEntry(
+        domain="homekit_controller", data={"AccessoryPairingID": HKID}, title="Front Door"
+    )
+    hk_entry.add_to_hass(hass)
+    device_entry = dr.async_get(hass).async_get_or_create(
+        config_entry_id=hk_entry.entry_id,
+        identifiers={(IDENTIFIER_ACCESSORY_ID, f"{HKID}:aid:{AID}")},
+        name="Front Door",
+    )
+    device = SimpleNamespace(
+        unique_id=HKID,
+        pairing=FakeCoAPPairing(fake_lock, accessories()),
+        config_entry=hk_entry,
+        registry_id=device_entry.id,
+    )
+    hass.data.setdefault(KNOWN_DEVICES, {})[HKID] = device
+    return device
+
+
+@pytest.fixture
+def config_entry(hass: HomeAssistant) -> MockConfigEntry:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Front Door",
+        unique_id=HKID,
+        data={CONF_HKID: HKID, CONF_SCAN_INTERVAL: 0},
+        version=2,
+        minor_version=1,
+    )
+    entry.add_to_hass(hass)
+    return entry

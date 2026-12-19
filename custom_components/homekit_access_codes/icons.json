@@ -1,4 +1,16 @@
 {
+  "entity": {
+    "sensor": {
+      "access_codes": {
+        "default": "mdi:dialpad"
+      }
+    },
+    "button": {
+      "refresh_access_codes": {
+        "default": "mdi:refresh"
+      }
+    }
+  },
   "services": {
     "discover": {
       "service": "mdi:magnify"
@@ -20,18 +32,6 @@
     },
     "refresh": {
       "service": "mdi:refresh"
-    }
-  },
-  "entity": {
-    "sensor": {
-      "access_codes": {
-        "default": "mdi:dialpad"
-      }
-    },
-    "button": {
-      "refresh_access_codes": {
-        "default": "mdi:refresh"
-      }
     }
   }
 }

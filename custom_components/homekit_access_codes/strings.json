@@ -20,7 +20,10 @@
         "title": "Options",
         "description": "Codes are re-read automatically after you add or remove one. Set an interval only if codes are also managed from Apple Home.",
         "data": {
-          "scan_interval": "Polling interval (seconds, 0 to disable)"
+          "scan_interval": "Polling interval"
+        },
+        "data_description": {
+          "scan_interval": "Seconds between reads. 0 turns polling off."
         }
       }
     }
@@ -52,6 +55,90 @@
         "not_loaded": "The lock is not ready yet. Try again in a moment.",
         "no_slots": "The lock is full. Remove an access code first."
       }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "access_codes": {
+        "name": "Access codes"
+      }
+    },
+    "button": {
+      "refresh_access_codes": {
+        "name": "Refresh access codes"
+      }
+    }
+  },
+  "services": {
+    "discover": {
+      "name": "Discover HomeKit devices",
+      "description": "Lists every HomeKit device Home Assistant knows about and whether it exposes an Access Code service. Diagnostic only, makes no changes."
+    },
+    "get_config": {
+      "name": "Get access code configuration",
+      "description": "Reads the lock's code length limits and maximum number of codes. Read-only.",
+      "fields": {
+        "device": {
+          "name": "Device",
+          "description": "The lock. Optional if you only have one lock with access codes."
+        }
+      }
+    },
+    "list_codes": {
+      "name": "List access codes",
+      "description": "Lists the identifiers of the access codes stored on the lock. Read-only.",
+      "fields": {
+        "device": {
+          "name": "Device",
+          "description": "The lock. Optional if you only have one lock with access codes."
+        }
+      }
+    },
+    "read_code": {
+      "name": "Read access code",
+      "description": "Reads one access code by identifier. Some locks only return identifiers from List and disclose the code here.",
+      "fields": {
+        "identifier": {
+          "name": "Identifier",
+          "description": "The identifier reported by List access codes or Add access code."
+        },
+        "device": {
+          "name": "Device",
+          "description": "The lock. Optional if you only have one lock with access codes."
+        }
+      }
+    },
+    "add_code": {
+      "name": "Add access code",
+      "description": "Programs a new keypad access code onto the lock. The lock assigns an identifier, which is needed to remove the code later. Prefer adding codes from the integration page, which also keeps a name for them.",
+      "fields": {
+        "code": {
+          "name": "Code",
+          "description": "Digits only, within the lock's length limits."
+        },
+        "device": {
+          "name": "Device",
+          "description": "The lock. Optional if you only have one lock with access codes."
+        }
+      }
+    },
+    "remove_code": {
+      "name": "Remove access code",
+      "description": "Deletes an access code from the lock by its identifier.",
+      "fields": {
+        "identifier": {
+          "name": "Identifier",
+          "description": "The identifier reported by List access codes or Add access code."
+        },
+        "device": {
+          "name": "Device",
+          "description": "The lock. Optional if you only have one lock with access codes."
+        }
+      }
+    },
+    "refresh": {
+      "name": "Refresh access codes",
+      "description": "Re-reads the code list from every configured lock and updates the sensors. Read-only."
     }
   }
 }
