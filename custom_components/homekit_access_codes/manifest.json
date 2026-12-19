@@ -1,0 +1,15 @@
+{
+  "domain": "homekit_access_codes",
+  "name": "HomeKit Access Codes",
+  "version": "0.1.0",
+  "documentation": "https://github.com/rednblkx/homekit-lock-access-code",
+  "issue_tracker": "https://github.com/Jc2k/aiohomekit/issues",
+  "dependencies": [
+    "homekit_controller"
+  ],
+  "codeowners": [],
+  "iot_class": "local_push",
+  "requirements": [],
+  "config_flow": true,
+  "integration_type": "hub"
+}

@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Choose a lock",
+        "description": "Locks that expose the HomeKit Access Code service.",
+        "data": {
+          "hkid": "Lock"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This lock is already set up.",
+      "no_locks": "No HomeKit locks with an Access Code service were found, or they are all already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "description": "Codes are re-read automatically after you add or remove one. Set an interval only if codes are also managed from Apple Home.",
+        "data": {
+          "scan_interval": "Polling interval (seconds, 0 to disable)"
+        }
+      }
+    }
+  },
+  "config_subentries": {
+    "code": {
+      "entry_type": "Access code",
+      "initiate_flow": {
+        "user": "Add access code"
+      },
+      "step": {
+        "user": {
+          "title": "Add access code",
+          "description": "The code is sent to the lock and not stored by Home Assistant. Only the name is kept. {min_length}-{max_length} digits, {slots_free} slots free.",
+          "data": {
+            "label": "Name",
+            "code": "Code"
+          },
+          "data_description": {
+            "label": "Who this code is for, for example Dog walker.",
+            "code": "Digits only, within the length limits above."
+          }
+        }
+      },
+      "error": {
+        "rejected": "The lock would not keep that code. Check it is digits only and within the length shown above, and that it is not already in use."
+      },
+      "abort": {
+        "not_loaded": "The lock is not ready yet. Try again in a moment.",
+        "no_slots": "The lock is full. Remove an access code first."
+      }
+    }
+  }
+}

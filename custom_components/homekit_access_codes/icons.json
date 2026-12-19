@@ -1,0 +1,37 @@
+{
+  "services": {
+    "discover": {
+      "service": "mdi:magnify"
+    },
+    "get_config": {
+      "service": "mdi:information-outline"
+    },
+    "list_codes": {
+      "service": "mdi:format-list-numbered"
+    },
+    "read_code": {
+      "service": "mdi:eye-outline"
+    },
+    "add_code": {
+      "service": "mdi:plus-circle-outline"
+    },
+    "remove_code": {
+      "service": "mdi:minus-circle-outline"
+    },
+    "refresh": {
+      "service": "mdi:refresh"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "access_codes": {
+        "default": "mdi:dialpad"
+      }
+    },
+    "button": {
+      "refresh_access_codes": {
+        "default": "mdi:refresh"
+      }
+    }
+  }
+}
