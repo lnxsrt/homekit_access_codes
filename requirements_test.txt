@@ -1,5 +1,7 @@
-# pytest-homeassistant-custom-component pins its own Home Assistant release
-# (2026.10.4 at the time of writing; no release for 2026.12 yet).
-pytest-homeassistant-custom-component
+# The harness pins one Home Assistant release, but not the libraries that
+# release uses, so take those from its own constraints. Update both versions
+# together (0.13.375 is for 2026.10.4).
+-c https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt
+pytest-homeassistant-custom-component==0.13.375
 python-otbr-api
 aiohomekit==4.0.1
