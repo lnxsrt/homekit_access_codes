@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from types import SimpleNamespace
 from typing import Any
 
@@ -139,7 +139,7 @@ class FakeLock:
         return body
 
 
-def _answer(lock: FakeLock, body: bytes) -> bytes:
+def answer(lock: FakeLock, body: bytes) -> bytes:
     request = dict(ac.decode_tlv(body))
     assert request[HAP_TLV.kTLVHAPParamParamReturnResponse] == b"\x01"
     return ac.tlv(HAP_TLV.kTLVHAPParamValue, lock.handle(request[HAP_TLV.kTLVHAPParamValue]))
@@ -151,7 +151,7 @@ class FakeEncryptionContext:
 
     async def post_all(self, opcode: Any, iids: list[int], data: list[bytes]) -> list[bytes]:
         assert iids == [CONTROL_IID]
-        return [_answer(self.lock, data[0])]
+        return [answer(self.lock, data[0])]
 
 
 class FakeCoAPPairing:
@@ -162,8 +162,23 @@ class FakeCoAPPairing:
         self.connection = SimpleNamespace(enc_ctx=FakeEncryptionContext(lock))
         self.error: Exception | None = None
         self.is_connected = True
+        self.attempts = 0
+        self.connection_dropped = False
+        self.availability_listeners: set[Callable[[bool], None]] = set()
+
+    def dispatcher_availability_changed(self, callback: Callable[[bool], None]) -> Callable[[], None]:
+        self.availability_listeners.add(callback)
+        return lambda: self.availability_listeners.discard(callback)
+
+    def reconnected(self) -> None:
+        for callback in self.availability_listeners:
+            callback(True)
 
     async def _ensure_connected(self) -> None:
+        self.attempts += 1
+        if self.connection_dropped and not self.error:
+            self.connection_dropped = False
+            self.reconnected()
         await asyncio.sleep(0)
         if self.error:
             raise self.error
@@ -199,7 +214,7 @@ class FakeBlePairing(FakeCoAPPairing):
         assert char.iid == CONTROL_IID
         if self.error:
             raise self.error
-        return _answer(self.lock, data)
+        return answer(self.lock, data)
 
     async def _async_restore_subscriptions(self) -> None:
         self._restore_pending = False

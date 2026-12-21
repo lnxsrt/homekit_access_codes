@@ -76,7 +76,7 @@
   "issues": {
     "pending_removal": {
       "title": "Deleted access codes may still open {lock}",
-      "description": "You deleted these access codes, but Home Assistant could not reach **{lock}** to remove them, so they may still work: **{codes}**.\n\nHome Assistant keeps trying every few minutes. To try right away, make sure the lock is in range and press **Refresh access codes** on its device page. This message goes away once the codes are gone."
+      "description": "You deleted these access codes, but Home Assistant could not reach **{lock}** to remove them, so they may still work: **{codes}**.\n\nHome Assistant removes them as soon as it reaches the lock again. To try right away, make sure the lock is in range and press **Refresh access codes** on its device page. This message goes away once the codes are gone."
     }
   },
   "services": {

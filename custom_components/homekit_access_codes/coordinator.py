@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -11,8 +11,9 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_SCAN_INTERVAL
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .access_code import AccessCode
@@ -25,7 +26,10 @@ _LOGGER = logging.getLogger(__name__)
 type AccessCodesConfigEntry = ConfigEntry[AccessCodeCoordinator]
 
 # How often to try again when a deleted code could not be removed from the lock.
+# It is also tried when the lock reconnects, so this is for when that is missed.
 REMOVAL_RETRY_INTERVAL = timedelta(minutes=5)
+# Seconds between tries caused by reconnecting, for a lock that comes and goes.
+RECONNECT_COOLDOWN = 60
 
 
 @dataclass
@@ -79,14 +83,19 @@ class AccessCodeCoordinator(DataUpdateCoordinator[AccessCodeInventory]):
 
     def __init__(self, hass: HomeAssistant, entry: AccessCodesConfigEntry, client: AccessCodeClient) -> None:
         self.poll_interval = scan_interval(entry)
+        # Limits tries caused by reconnecting. Nothing else asks for a debounced refresh.
+        self._reconnects = Debouncer(hass, _LOGGER, cooldown=RECONNECT_COOLDOWN, immediate=True)
         super().__init__(
             hass,
             _LOGGER,
             config_entry=entry,
             name=f"{DOMAIN} {entry.title}",
             update_interval=self.poll_interval,
+            request_refresh_debouncer=self._reconnects,
         )
         self.client = client
+        self._stop_watching: Callable[[], None] | None = None
+        entry.async_on_unload(self._async_stop_watching)
         self._lock = asyncio.Lock()
         # Set while this class is changing the entry itself, so the update
         # listener does not mistake that for the user deleting a code.
@@ -192,3 +201,41 @@ class AccessCodeCoordinator(DataUpdateCoordinator[AccessCodeInventory]):
         update_removal_issue(self.hass, entry)
         intervals = [self.poll_interval, REMOVAL_RETRY_INTERVAL if pending_removals(entry) else None]
         self.update_interval = min((i for i in intervals if i is not None), default=None)
+        self._async_watch_for_lock()
+
+    @callback
+    def _async_watch_for_lock(self) -> None:
+        """While a delete is pending, listen for the lock to reconnect.
+
+        homekit_controller has an availability signal too, but it needs three
+        failed polls before it calls a lock unavailable, so it says nothing
+        about a lock that was only gone for a minute or two.
+        """
+        # start over each time: homekit_controller may have replaced the pairing
+        self._async_stop_watching()
+        if not pending_removals(self.config_entry):
+            # Our own try may be what reconnected the lock. No need for another.
+            self._reconnects.async_cancel()
+            return
+        try:
+            pairing = self.client.device.pairing
+            self._stop_watching = pairing.dispatcher_availability_changed(self._async_lock_seen)
+        except HomeAssistantError:
+            pass  # homekit_controller is not loaded right now
+        except Exception:
+            # The retry every few minutes still works without this.
+            _LOGGER.exception("Could not listen for %s reconnecting", self.config_entry.title)
+
+    @callback
+    def _async_stop_watching(self) -> None:
+        if self._stop_watching is not None:
+            self._stop_watching()
+            self._stop_watching = None
+
+    @callback
+    def _async_lock_seen(self, available: bool) -> None:
+        if available and pending_removals(self.config_entry):
+            # Not eager: aiohomekit calls this while it is still connecting.
+            self.config_entry.async_create_background_task(
+                self.hass, self.async_request_refresh(), f"{self.name} pending removals", eager_start=False
+            )

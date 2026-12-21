@@ -18,8 +18,9 @@ the Access Code service should work; reports welcome.
   page. **Add access code** there programs a new code; deleting an entry removes
   that code from the lock. Codes that were already on the lock, or that were
   added outside Home Assistant, are picked up as "Code N" and can be renamed.
-- If the lock can't be reached when you delete an entry, Home Assistant keeps
-  trying and shows a message under Settings > Repairs until the code is gone.
+- If the lock can't be reached when you delete an entry, Home Assistant removes
+  the code once the lock is back, usually within a minute or two, and shows a
+  message under Settings > Repairs until then.
 - Codes added on the integration page are sent to the lock and not kept: Home
   Assistant stores only a name and the lock's identifier for each one. See
   [Privacy](#privacy) for actions and debug logs.

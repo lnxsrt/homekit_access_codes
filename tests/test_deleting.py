@@ -81,6 +81,99 @@ async def test_unreachable_lock_is_reported_and_retried(
     assert entry.runtime_data.update_interval is None
 
 
+async def test_reconnecting_retries_without_waiting(
+    hass: HomeAssistant, homekit_device, entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    pairing = homekit_device.pairing
+    assert not pairing.availability_listeners  # nothing pending, nothing to listen for
+    pairing.error = ASLEEP
+    _delete(hass, entry, 2)
+    await hass.async_block_till_done()
+    assert 2 in fake_lock.codes
+
+    pairing.error = None
+    pairing.reconnected()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert 2 not in fake_lock.codes
+    assert _issue(hass, entry) is None
+    assert not pairing.availability_listeners
+
+
+async def test_lock_that_keeps_reconnecting_is_not_hammered(
+    hass: HomeAssistant, homekit_device, entry: MockConfigEntry
+) -> None:
+    pairing = homekit_device.pairing
+    pairing.error = ASLEEP
+    _delete(hass, entry, 2)
+    await hass.async_block_till_done()
+
+    async def reconnect_often() -> int:
+        before = pairing.attempts
+        for _ in range(10):
+            pairing.reconnected()
+            await hass.async_block_till_done(wait_background_tasks=True)
+        return pairing.attempts - before
+
+    # one try deletes nothing and then fails to read the list
+    per_try = 2
+    assert await reconnect_often() == per_try
+    before = pairing.attempts
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert pairing.attempts - before == per_try
+    assert await reconnect_often() == 0
+
+
+async def test_no_extra_read_when_the_retry_itself_reconnects(
+    hass: HomeAssistant, homekit_device, entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    pairing = homekit_device.pairing
+    pairing.error = ASLEEP
+    _delete(hass, entry, 2)
+    await hass.async_block_till_done()
+
+    pairing.error = None
+    pairing.connection_dropped = True
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert 2 not in fake_lock.codes
+    assert not pairing.connection_dropped
+    attempts = pairing.attempts
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=12))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert pairing.attempts == attempts
+
+
+async def test_retry_does_not_depend_on_listening(
+    hass: HomeAssistant,
+    homekit_device,
+    entry: MockConfigEntry,
+    fake_lock: FakeLock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    homekit_device.pairing.error = ASLEEP
+    homekit_device.pairing.dispatcher_availability_changed = None
+    _delete(hass, entry, 2)
+    await hass.async_block_till_done()
+    assert _issue(hass, entry)
+    assert "Could not listen for Front Door reconnecting" in caplog.text
+    assert "Unexpected error fetching" not in caplog.text
+
+    homekit_device.pairing.error = None
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert 2 not in fake_lock.codes
+
+
+async def test_unloading_stops_listening(hass: HomeAssistant, homekit_device, entry: MockConfigEntry) -> None:
+    homekit_device.pairing.error = ASLEEP
+    _delete(hass, entry, 2)
+    await hass.async_block_till_done()
+    assert homekit_device.pairing.availability_listeners
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert not homekit_device.pairing.availability_listeners
+
+
 async def test_unexpected_error_is_reported_and_retried_too(
     hass: HomeAssistant, homekit_device, entry: MockConfigEntry, fake_lock: FakeLock
 ) -> None:
