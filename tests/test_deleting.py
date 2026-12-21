@@ -81,6 +81,22 @@ async def test_unreachable_lock_is_reported_and_retried(
     assert entry.runtime_data.update_interval is None
 
 
+async def test_unexpected_error_is_reported_and_retried_too(
+    hass: HomeAssistant, homekit_device, entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    homekit_device.pairing.error = RuntimeError("a bug somewhere")
+    _delete(hass, entry, 2)
+    await hass.async_block_till_done()
+    assert _issue(hass, entry)
+    assert entry.runtime_data.update_interval == timedelta(minutes=5)
+
+    homekit_device.pairing.error = None
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=6))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert 2 not in fake_lock.codes
+    assert _issue(hass, entry) is None
+
+
 async def test_failed_delete_is_not_adopted_again(
     hass: HomeAssistant, homekit_device, entry: MockConfigEntry, fake_lock: FakeLock
 ) -> None:

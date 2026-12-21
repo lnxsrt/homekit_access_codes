@@ -24,6 +24,7 @@ import logging
 import traceback
 from typing import TYPE_CHECKING, Any
 
+from aiocoap.error import Error as CoAPError
 from aiohomekit.exceptions import HomeKitException
 from aiohomekit.model.characteristics import CharacteristicsTypes
 from aiohomekit.model.services import ServicesTypes
@@ -218,16 +219,26 @@ def select_lock(hass: HomeAssistant, wanted: str | None) -> AccessCodeClient:
 
 
 @contextmanager
-def _lock_errors() -> Iterator[None]:
+def _lock_errors(pairing: Any = None) -> Iterator[None]:
     """Report an unreachable lock or an unreadable reply as HomeAssistantError.
 
     BleakError is here because the Bluetooth path below skips the aiohomekit
-    wrappers that would otherwise translate it.
+    wrappers that would otherwise translate it. aiocoap errors other than
+    network errors pass through aiohomekit as they are.
+
+    Pass the pairing when talking to the lock. When a request over Thread times
+    out, aiohomekit drops the connection by setting it to None, and requests
+    that were waiting their turn on it fail with AttributeError. That is common
+    when a lock goes away, because homekit_controller polls it every minute.
     """
     try:
         yield
-    except (HomeKitException, BleakError) as err:
+    except (HomeKitException, BleakError, CoAPError) as err:
         raise HomeAssistantError(f"Could not reach the lock: {type(err).__name__}: {err}") from err
+    except AttributeError as err:
+        if pairing is None or pairing.is_connected:
+            raise
+        raise HomeAssistantError("Could not reach the lock: the connection was lost") from err
     except TimeoutError as err:
         raise HomeAssistantError("Timed out talking to the lock") from err
     except ac.MalformedReplyError as err:
@@ -324,8 +335,9 @@ class AccessCodeClient:
         iids = self.iids
         if iids.config_iid is None:
             raise HomeAssistantError("This lock has no Access Code Supported Configuration characteristic")
-        with _lock_errors():
-            results = await self.device.pairing.get_characteristics([(iids.aid, iids.config_iid)])
+        pairing = self.device.pairing
+        with _lock_errors(pairing):
+            results = await pairing.get_characteristics([(iids.aid, iids.config_iid)])
         entry = results.get((iids.aid, iids.config_iid), {})
         if "value" not in entry:
             raise HomeAssistantError(f"Could not read supported configuration: {entry}")
@@ -476,10 +488,10 @@ class AccessCodeClient:
         )
 
         if transport == "coap":
-            with _lock_errors():
+            with _lock_errors(pairing):
                 raw = await _write_with_response_coap(pairing, iids.control_iid, request)
         elif transport == "ble":
-            with _lock_errors():
+            with _lock_errors(pairing):
                 raw = await _write_with_response_ble(pairing, iids.aid, iids.control_iid, request)
         else:
             raise HomeAssistantError(

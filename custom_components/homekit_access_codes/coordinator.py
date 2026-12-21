@@ -176,6 +176,17 @@ class AccessCodeCoordinator(DataUpdateCoordinator[AccessCodeInventory]):
                         err,
                     )
                     break
+                except Exception:
+                    # Whatever went wrong, the code may still open the door. Do
+                    # not let it get in the way of the retry and the message.
+                    _LOGGER.exception(
+                        "Unexpected error deleting access code %s (%s) from %s, so it may still work. "
+                        "Will try again",
+                        identifier,
+                        name,
+                        entry.title,
+                    )
+                    break
                 forget_code(self.hass, entry, identifier)
 
         update_removal_issue(self.hass, entry)

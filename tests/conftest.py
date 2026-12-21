@@ -161,6 +161,7 @@ class FakeCoAPPairing:
         self.transport = SimpleNamespace(value="coap")
         self.connection = SimpleNamespace(enc_ctx=FakeEncryptionContext(lock))
         self.error: Exception | None = None
+        self.is_connected = True
 
     async def _ensure_connected(self) -> None:
         await asyncio.sleep(0)
