@@ -18,10 +18,10 @@ def test_remove_request_identifier_width() -> None:
 
 def test_decode_bulk_list_response() -> None:
     body = (
-        ac._tlv(ac.T_OPERATION, b"\x01")
-        + ac._tlv(ac.T_RESPONSE, ac._tlv(ac.T_IDENTIFIER, (1).to_bytes(4, "little")))
+        ac.tlv(ac.T_OPERATION, b"\x01")
+        + ac.tlv(ac.T_RESPONSE, ac.tlv(ac.T_IDENTIFIER, (1).to_bytes(4, "little")))
         + ac.SEPARATOR
-        + ac._tlv(ac.T_RESPONSE, ac._tlv(ac.T_IDENTIFIER, (7).to_bytes(4, "little")))
+        + ac.tlv(ac.T_RESPONSE, ac.tlv(ac.T_IDENTIFIER, (7).to_bytes(4, "little")))
     )
     operation, codes = ac.decode_response(body)
     assert operation is ac.Operation.LIST
@@ -30,8 +30,8 @@ def test_decode_bulk_list_response() -> None:
 
 
 def test_unknown_status_and_operation_do_not_crash() -> None:
-    body = ac._tlv(ac.T_OPERATION, b"\x63") + ac._tlv(
-        ac.T_RESPONSE, ac._tlv(ac.T_IDENTIFIER, b"\x01") + ac._tlv(ac.T_STATUS, b"\x63")
+    body = ac.tlv(ac.T_OPERATION, b"\x63") + ac.tlv(
+        ac.T_RESPONSE, ac.tlv(ac.T_IDENTIFIER, b"\x01") + ac.tlv(ac.T_STATUS, b"\x63")
     )
     operation, codes = ac.decode_response(body)
     assert operation is None
@@ -41,7 +41,7 @@ def test_unknown_status_and_operation_do_not_crash() -> None:
 
 def test_supported_configuration_and_validation() -> None:
     cfg = ac.decode_supported_configuration(
-        ac._tlv(1, b"\x01") + ac._tlv(2, b"\x04") + ac._tlv(3, b"\x08") + ac._tlv(4, b"\x64\x00")
+        ac.tlv(1, b"\x01") + ac.tlv(2, b"\x04") + ac.tlv(3, b"\x08") + ac.tlv(4, b"\x64\x00")
     )
     assert (cfg.min_length, cfg.max_length, cfg.max_codes) == (4, 8, 100)
     cfg.validate("1234")
@@ -49,10 +49,32 @@ def test_supported_configuration_and_validation() -> None:
         ("123", ac.StatusCode.SMALLER_THAN_MIN_LENGTH),
         ("123456789", ac.StatusCode.LARGER_THAN_MAX_LENGTH),
         ("12a4", ac.StatusCode.INVALID_CHARACTER),
+        ("\uff14\uff18\uff12\uff19", ac.StatusCode.INVALID_CHARACTER),
+        ("\xb2\xb3\xb9\xb2", ac.StatusCode.INVALID_CHARACTER),
     ):
         with pytest.raises(ac.AccessCodeError) as err:
             cfg.validate(code)
         assert err.value.status is status
+
+
+def test_missing_identifier_is_not_identifier_zero() -> None:
+    entry = ac.tlv(ac.T_STATUS, b"\x01")
+    assert ac.decode_response(ac.tlv(ac.T_RESPONSE, entry))[1][0].identifier is None
+    entry = ac.tlv(ac.T_IDENTIFIER, b"\x00")
+    assert ac.decode_response(ac.tlv(ac.T_RESPONSE, entry))[1][0].identifier == 0
+
+
+def test_long_values_are_fragmented_and_joined() -> None:
+    value = bytes(range(256)) * 2
+    encoded = ac.tlv(7, value)
+    assert len(encoded) == len(value) + 3 * 2
+    assert ac.decode_tlv(encoded) == [(7, value)]
+
+
+@pytest.mark.parametrize("data", [b"\x01", b"\x01\x05\x00", b"\x01\x01\x03\x02\x08\x02"])
+def test_truncated_reply(data: bytes) -> None:
+    with pytest.raises(ac.MalformedReplyError):
+        ac.decode_tlv(data)
 
 
 def test_redact_never_logs_the_code() -> None:

@@ -18,16 +18,20 @@ the Access Code service should work; reports welcome.
   page. **Add access code** there programs a new code; deleting an entry removes
   that code from the lock. Codes that were already on the lock, or that were
   added outside Home Assistant, are picked up as "Code N" and can be renamed.
-- Codes themselves are never stored by Home Assistant: only a name and the
-  lock's identifier for each one.
+- If the lock can't be reached when you delete an entry, Home Assistant keeps
+  trying and shows a message under Settings > Repairs until the code is gone.
+- Codes added on the integration page are sent to the lock and not kept: Home
+  Assistant stores only a name and the lock's identifier for each one. See
+  [Privacy](#privacy) for actions and debug logs.
 - Service actions for scripting and diagnostics: `discover`, `get_config`,
   `list_codes`, `read_code`, `add_code`, `remove_code`, `refresh`.
 
-The code list is re-read after every change made here, and not otherwise
-unless you set a polling interval in the integration's options. Polling is only
-worth it if codes can change outside Home Assistant, for example from the
-lock's keypad or the manufacturer's app, if your lock supports that. Once Home
-Assistant holds the lock's HomeKit pairing, Apple Home can't manage its codes.
+The code list is re-read after every change made here, and not otherwise unless
+you set a polling interval (60 seconds or more) in the integration's options.
+Polling is only worth it if codes can change outside Home Assistant, for
+example from the lock's keypad or the manufacturer's app, if your lock supports
+that. Once Home Assistant holds the lock's HomeKit pairing, Apple Home can't
+manage its codes.
 
 ## Requirements
 
@@ -71,6 +75,19 @@ Copy `custom_components/homekit_access_codes` into your Home Assistant
 Restart Home Assistant, then add **HomeKit Access Codes** from
 Settings > Devices & services. If several locks support access codes you are
 asked which one; add the integration once per lock.
+
+## Privacy
+
+- Home Assistant records the data of every action call in its database, so a
+  code passed to the `add_code` action stays there until it is purged (10 days
+  by default). Add codes from the integration page to avoid that.
+- `read_code` returns the code itself, so it can end up in the trace of a
+  script or automation that calls it.
+- `list_codes`, `read_code`, `add_code` and `remove_code` need an administrator.
+  Automations that run on their own are not affected, but a script or dashboard
+  button that uses them fails for other users.
+- This integration masks codes in its own debug log. On Bluetooth, aiohomekit's
+  debug log does include them, so check a log before sharing it.
 
 ## Notes
 

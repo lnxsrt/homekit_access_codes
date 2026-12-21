@@ -23,9 +23,12 @@
           "scan_interval": "Polling interval"
         },
         "data_description": {
-          "scan_interval": "Seconds between reads. 0 turns polling off."
+          "scan_interval": "Seconds between reads, at least {minimum}. 0 turns polling off."
         }
       }
+    },
+    "error": {
+      "too_short": "Use at least {minimum} seconds, or 0 to turn polling off. Frequent reads drain the lock's battery."
     }
   },
   "config_subentries": {
@@ -49,7 +52,8 @@
         }
       },
       "error": {
-        "rejected": "The lock would not keep that code. Check it is digits only and within the length shown above, and that it is not already in use."
+        "rejected": "The lock would not keep that code. Check it is digits only and within the length shown above, and that it is not already in use.",
+        "cannot_connect": "The lock did not confirm the code. Check that the lock is in range, then press Refresh access codes to see whether the code was saved before you try again."
       },
       "abort": {
         "not_loaded": "The lock is not ready yet. Try again in a moment.",
@@ -69,6 +73,12 @@
       }
     }
   },
+  "issues": {
+    "pending_removal": {
+      "title": "Deleted access codes may still open {lock}",
+      "description": "You deleted these access codes, but Home Assistant could not reach **{lock}** to remove them, so they may still work: **{codes}**.\n\nHome Assistant keeps trying every few minutes. To try right away, make sure the lock is in range and press **Refresh access codes** on its device page. This message goes away once the codes are gone."
+    }
+  },
   "services": {
     "discover": {
       "name": "Discover HomeKit devices",
@@ -86,7 +96,7 @@
     },
     "list_codes": {
       "name": "List access codes",
-      "description": "Lists the identifiers of the access codes stored on the lock. Read-only.",
+      "description": "Lists the identifiers of the access codes stored on the lock. Read-only. Administrators only.",
       "fields": {
         "device": {
           "name": "Device",
@@ -96,7 +106,7 @@
     },
     "read_code": {
       "name": "Read access code",
-      "description": "Reads one access code by identifier. Some locks only return identifiers from List and disclose the code here.",
+      "description": "Reads one access code by identifier. Some locks only return identifiers from List and disclose the code here. Administrators only.",
       "fields": {
         "identifier": {
           "name": "Identifier",
@@ -110,7 +120,7 @@
     },
     "add_code": {
       "name": "Add access code",
-      "description": "Programs a new keypad access code onto the lock. The lock assigns an identifier, which is needed to remove the code later. Prefer adding codes from the integration page, which also keeps a name for them.",
+      "description": "Programs a new keypad access code onto the lock. The lock assigns an identifier, which is needed to remove the code later. Home Assistant records action calls, including the code, in its database. Adding codes from the integration page avoids that and also keeps a name for them. Administrators only.",
       "fields": {
         "code": {
           "name": "Code",
@@ -124,7 +134,7 @@
     },
     "remove_code": {
       "name": "Remove access code",
-      "description": "Deletes an access code from the lock by its identifier.",
+      "description": "Deletes an access code from the lock by its identifier, along with its entry on the integration page. Administrators only.",
       "fields": {
         "identifier": {
           "name": "Identifier",
@@ -138,7 +148,7 @@
     },
     "refresh": {
       "name": "Refresh access codes",
-      "description": "Re-reads the code list from every configured lock and updates the sensors. Read-only."
+      "description": "Re-reads the code list from every configured lock and updates the sensors. Also retries deleting codes that could not be removed earlier."
     }
   }
 }

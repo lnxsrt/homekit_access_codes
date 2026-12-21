@@ -10,6 +10,11 @@ HOMEKIT_DOMAIN: Final = "homekit_controller"
 CONF_HKID: Final = "hkid"
 CONF_LABEL: Final = "label"
 CONF_CODE: Final = "code"
+# Every code that has had a subentry; see code_entries.py.
+CONF_TRACKED: Final = "tracked_codes"
+
+# Seconds. Shorter polling would only drain the lock's battery.
+MIN_SCAN_INTERVAL: Final = 60
 
 # Subentry types. "lock" is no longer created; see _async_remove_stray_lock_subentry.
 SUBENTRY_CODE: Final = "code"

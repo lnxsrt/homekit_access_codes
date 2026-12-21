@@ -27,8 +27,9 @@ from typing import TYPE_CHECKING, Any
 from aiohomekit.exceptions import HomeKitException
 from aiohomekit.model.characteristics import CharacteristicsTypes
 from aiohomekit.model.services import ServicesTypes
-from aiohomekit.protocol.tlv import HAP_TLV, TLV
+from aiohomekit.protocol.tlv import HAP_TLV
 from aiohomekit.uuid import normalize_uuid
+from bleak.exc import BleakError
 from homeassistant.components.homekit_controller.const import KNOWN_DEVICES
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -46,6 +47,14 @@ _SERVICE_ACCESS_CODE = normalize_uuid(ServicesTypes.ACCESS_CODE)
 _CHAR_SUPPORTED_CONFIGURATION = normalize_uuid(CharacteristicsTypes.ACCESS_CODE_SUPPORTED_CONFIGURATION)
 _CHAR_CONTROL_POINT = normalize_uuid(CharacteristicsTypes.ACCESS_CODE_CONTROL_POINT)
 _CHAR_CONFIGURATION_STATE = normalize_uuid(CharacteristicsTypes.CONFIGURATION_STATE)
+
+
+class LockRefusedError(HomeAssistantError):
+    """The lock answered and said no, so trying again will not help."""
+
+
+class CodeNotFoundError(LockRefusedError):
+    """The lock has no code with that identifier."""
 
 
 @dataclass(frozen=True)
@@ -210,13 +219,19 @@ def select_lock(hass: HomeAssistant, wanted: str | None) -> AccessCodeClient:
 
 @contextmanager
 def _lock_errors() -> Iterator[None]:
-    """Report aiohomekit failures (an asleep or unreachable lock) as HomeAssistantError."""
+    """Report an unreachable lock or an unreadable reply as HomeAssistantError.
+
+    BleakError is here because the Bluetooth path below skips the aiohomekit
+    wrappers that would otherwise translate it.
+    """
     try:
         yield
-    except HomeKitException as err:
+    except (HomeKitException, BleakError) as err:
         raise HomeAssistantError(f"Could not reach the lock: {type(err).__name__}: {err}") from err
     except TimeoutError as err:
         raise HomeAssistantError("Timed out talking to the lock") from err
+    except ac.MalformedReplyError as err:
+        raise HomeAssistantError(f"The lock sent a reply that could not be read: {err}") from err
 
 
 # --------------------------------------------------------------------------
@@ -231,12 +246,10 @@ def redact(payload: bytes) -> str:
     """
     try:
         out = []
-        for type_, value in TLV.decode_bytes(payload):
-            raw = bytes(value)
+        for type_, raw in ac.decode_tlv(payload):
             if type_ in (ac.T_REQUEST, ac.T_RESPONSE):
                 inner = []
-                for sub_t, sub_v in TLV.decode_bytes(raw):
-                    sub = bytes(sub_v)
+                for sub_t, sub in ac.decode_tlv(raw):
                     inner.append(
                         f"{sub_t:02x}=<{len(sub)} digits redacted>"
                         if sub_t == ac.T_ACCESS_CODE
@@ -317,7 +330,10 @@ class AccessCodeClient:
         if "value" not in entry:
             raise HomeAssistantError(f"Could not read supported configuration: {entry}")
         raw = entry["value"]
-        cfg = ac.decode_supported_configuration(bytes.fromhex(raw) if isinstance(raw, str) else bytes(raw))
+        with _lock_errors():
+            cfg = ac.decode_supported_configuration(
+                bytes.fromhex(raw) if isinstance(raw, str) else bytes(raw)
+            )
         return self._apply_quirks(cfg)
 
     def _apply_quirks(self, cfg: ac.SupportedConfiguration) -> ac.SupportedConfiguration:
@@ -352,11 +368,21 @@ class AccessCodeClient:
 
     # ---- control point operations -----------------------------------------
 
-    async def list_codes(self) -> tuple[ac.Operation | None, list[ac.AccessCode], bytes]:
-        """Identifiers on the lock, plus the raw response for diagnostics."""
+    async def list_codes(self) -> tuple[ac.Operation | None, list[ac.AccessCode]]:
+        """The codes on the lock. Many locks report identifiers only."""
         response = await self._write_with_response(ac.encode_list_request())
-        operation, codes = ac.decode_response(response)
-        return operation, codes, response
+        operation, codes = _decode(response)
+        if not codes and operation is not ac.Operation.LIST:
+            # Not the same as a lock with no codes, which still echoes LIST.
+            raise HomeAssistantError(
+                f"The lock's reply to a list request was not a code list ({redact(response) or 'empty'})"
+            )
+        for code in codes:
+            # A failure is reported as an entry with a status and no identifier.
+            # "Does not exist" there just means the lock is empty.
+            if code.identifier is None and not code.ok and code.status is not ac.StatusCode.DOES_NOT_EXIST:
+                raise HomeAssistantError(f"The lock could not list its codes: {code.status_text}")
+        return operation, [code for code in codes if code.identifier is not None]
 
     async def read_code(self, identifier: int) -> tuple[ac.AccessCode, int]:
         """Read one code. Returns the entry and the identifier width that worked."""
@@ -368,12 +394,12 @@ class AccessCodeClient:
         try:
             cfg.validate(code)
         except ac.AccessCodeError as err:
-            raise HomeAssistantError(
+            raise LockRefusedError(
                 f"{err.status.description} (lock accepts {cfg.min_length}-{cfg.max_length} digits)"
             ) from err
 
         response = await self._write_with_response(ac.encode_add_request(code))
-        operation, codes = ac.decode_response(response)
+        operation, codes = _decode(response)
         if operation is None:
             raise HomeAssistantError(
                 f"The lock replied without an operation echo ({len(response)} bytes). "
@@ -386,7 +412,9 @@ class AccessCodeClient:
             )
         entry = codes[0]
         if not entry.ok:
-            raise HomeAssistantError(f"Lock refused the {operation.name}: {entry.status_text}")
+            raise LockRefusedError(f"Lock refused the {operation.name}: {entry.status_text}")
+        if entry.identifier is None:
+            raise HomeAssistantError("The lock accepted the code but did not say which identifier it got")
         _LOGGER.info("Added access code to %s, assigned identifier %d", self.name, entry.identifier)
         return entry
 
@@ -415,7 +443,7 @@ class AccessCodeClient:
         widths = (4, 1) if identifier <= 0xFF else (4,)
         for width in widths:
             response = await self._write_with_response(encoder(identifier, width))
-            operation, codes = ac.decode_response(response)
+            operation, codes = _decode(response)
             if operation is None or not codes:
                 raise HomeAssistantError(
                     f"Lock returned no usable result ({len(response)} bytes, {width}-byte identifier)."
@@ -423,10 +451,12 @@ class AccessCodeClient:
             entry = codes[0]
             if entry.status != ac.StatusCode.DOES_NOT_EXIST:
                 if not entry.ok:
-                    raise HomeAssistantError(f"Lock refused the {operation.name}: {entry.status_text}")
+                    raise LockRefusedError(f"Lock refused the {operation.name}: {entry.status_text}")
+                if entry.identifier is None:
+                    entry = replace(entry, identifier=identifier)
                 return entry, width
             _LOGGER.debug("Identifier %d not found with %d-byte encoding", identifier, width)
-        raise HomeAssistantError(
+        raise CodeNotFoundError(
             f"Lock reports no access code with identifier {identifier}. "
             "Run list_codes to see the identifiers it knows about."
         )
@@ -438,11 +468,8 @@ class AccessCodeClient:
         pairing = self.device.pairing
         iids = self.iids
         transport = self.transport
-        request = TLV.encode_list(
-            [
-                (HAP_TLV.kTLVHAPParamParamReturnResponse, bytearray(b"\x01")),
-                (HAP_TLV.kTLVHAPParamValue, bytearray(payload)),
-            ]
+        request = ac.tlv(HAP_TLV.kTLVHAPParamParamReturnResponse, b"\x01") + ac.tlv(
+            HAP_TLV.kTLVHAPParamValue, payload
         )
         _LOGGER.debug(
             "Control point write to iid %d over %s: %s", iids.control_iid, transport, redact(payload)
@@ -458,7 +485,13 @@ class AccessCodeClient:
             raise HomeAssistantError(
                 f"Access codes are not supported over the {transport!r} transport (only Thread and Bluetooth)."
             )
-        return _extract_response_value(raw)
+        with _lock_errors():
+            return _extract_response_value(raw)
+
+
+def _decode(response: bytes) -> tuple[ac.Operation | None, list[ac.AccessCode]]:
+    with _lock_errors():
+        return ac.decode_response(response)
 
 
 def _extract_response_value(raw: bytes) -> bytes:
@@ -467,8 +500,7 @@ def _extract_response_value(raw: bytes) -> bytes:
             "The lock accepted the write but returned an empty body. That usually means "
             "the return-response flag was not honoured."
         )
-    inner = dict(TLV.decode_bytes(raw)).get(HAP_TLV.kTLVHAPParamValue)
-    return bytes(inner) if inner else b""
+    return dict(ac.decode_tlv(raw)).get(HAP_TLV.kTLVHAPParamValue, b"")
 
 
 async def _write_with_response_coap(pairing: Any, iid: int, request: bytes) -> bytes:

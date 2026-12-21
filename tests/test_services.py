@@ -1,10 +1,12 @@
 """Service actions."""
 
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from aiohomekit.exceptions import AccessoryDisconnectedError
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.setup import async_setup_component
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
+import voluptuous as vol
 
 from custom_components.homekit_access_codes.const import DOMAIN
 
@@ -83,3 +85,47 @@ async def test_add_refreshes_the_configured_lock(
 async def test_refresh_without_locks(hass: HomeAssistant, services) -> None:
     with pytest.raises(HomeAssistantError, match="No locks are set up"):
         await _call(hass, "refresh")
+
+
+async def test_refresh_does_not_return_an_old_read(
+    hass: HomeAssistant, services, homekit_device, config_entry: MockConfigEntry, fake_lock: FakeLock
+) -> None:
+    fake_lock.codes = {1: "1111"}
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    homekit_device.pairing.error = AccessoryDisconnectedError("asleep")
+    with pytest.raises(HomeAssistantError, match="Could not read access codes from Front Door"):
+        await _call(hass, "refresh")
+
+
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        ("list_codes", {}),
+        ("read_code", {"identifier": 1}),
+        ("add_code", {"code": "482915"}),
+        ("remove_code", {"identifier": 1}),
+    ],
+)
+async def test_code_actions_need_an_admin(
+    hass: HomeAssistant, services, fake_lock: FakeLock, service: str, data: dict
+) -> None:
+    fake_lock.codes = {1: "1111"}
+    user = MockUser(is_owner=False, groups=[]).add_to_hass(hass)
+    admin = MockUser(is_owner=True).add_to_hass(hass)
+
+    async def call(context: Context) -> None:
+        await hass.services.async_call(
+            DOMAIN, service, data, blocking=True, return_response=True, context=context
+        )
+
+    with pytest.raises(Unauthorized):
+        await call(Context(user_id=user.id))
+    assert fake_lock.codes == {1: "1111"}
+    await call(Context(user_id=admin.id))
+
+
+@pytest.mark.parametrize("code", ["12a4", "\uff14\uff18\uff12\uff19", "1234\n", ""])
+async def test_add_code_wants_plain_digits(hass: HomeAssistant, services, code: str) -> None:
+    with pytest.raises(vol.Invalid):
+        await _call(hass, "add_code", code=code)

@@ -2,8 +2,10 @@
 
 from types import SimpleNamespace
 
+from aiohomekit.exceptions import AccessoryDisconnectedError
 from homeassistant.components.homekit_controller.const import KNOWN_DEVICES
 from homeassistant.config_entries import SOURCE_USER
+from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -91,7 +93,8 @@ async def test_add_code_rejected(
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
 
-    for code in ("12345678", "1111"):  # too long for the MK1, then a duplicate
+    # too long for the MK1, a duplicate, and digits that are not 0-9
+    for code in ("12345678", "1111", "\uff14\uff18\uff12\uff19", "\xb2\xb3\xb9\xb2"):
         result = await _start_add_code(hass, config_entry)
         result = await hass.config_entries.subentries.async_configure(
             result["flow_id"], {CONF_LABEL: "x", CONF_CODE: code}
@@ -107,3 +110,33 @@ async def test_add_code_when_not_loaded(
     result = await _start_add_code(hass, config_entry)
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "not_loaded"
+
+
+async def test_add_code_when_unreachable(
+    hass: HomeAssistant, homekit_device, config_entry: MockConfigEntry
+) -> None:
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    homekit_device.pairing.error = AccessoryDisconnectedError("asleep")
+    result = await _start_add_code(hass, config_entry)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_LABEL: "x", CONF_CODE: "482915"}
+    )
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_polling_minimum(hass: HomeAssistant, homekit_device, config_entry: MockConfigEntry) -> None:
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    options = hass.config_entries.options
+    result = await options.async_init(config_entry.entry_id)
+    result = await options.async_configure(result["flow_id"], {CONF_SCAN_INTERVAL: 5})
+    assert result["errors"] == {CONF_SCAN_INTERVAL: "too_short"}
+    result = await options.async_configure(result["flow_id"], {CONF_SCAN_INTERVAL: 60})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+    # a shorter interval saved by an earlier version is raised to the minimum
+    hass.config_entries.async_update_entry(config_entry, options={CONF_SCAN_INTERVAL: 5})
+    await hass.async_block_till_done()
+    assert config_entry.runtime_data.update_interval.total_seconds() == 60

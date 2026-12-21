@@ -20,8 +20,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import enum
 
-from aiohomekit.protocol.tlv import TLV
-
 
 class Operation(enum.IntEnum):
     LIST = 1
@@ -79,6 +77,10 @@ T_MAX_CODES = 0x04
 SEPARATOR = b"\x00\x00"
 
 
+class MalformedReplyError(ValueError):
+    """Raised when a payload is not valid TLV8."""
+
+
 class AccessCodeError(Exception):
     """Raised when the lock reports a non-success status for an operation."""
 
@@ -90,7 +92,8 @@ class AccessCodeError(Exception):
 
 @dataclass
 class AccessCode:
-    identifier: int
+    # None when the lock left it out, which is not the same as identifier 0
+    identifier: int | None
     code: str | None
     flags: int | None
     status: StatusCode | None
@@ -119,7 +122,8 @@ class SupportedConfiguration:
 
     def validate(self, code: str) -> None:
         """Check a code client-side so we fail before touching the lock."""
-        if not code.isdigit():
+        # isdigit alone also accepts characters such as "²" and full-width digits
+        if not (code.isascii() and code.isdigit()):
             raise AccessCodeError(StatusCode.INVALID_CHARACTER)
         if len(code) < self.min_length:
             raise AccessCodeError(StatusCode.SMALLER_THAN_MIN_LENGTH)
@@ -127,7 +131,11 @@ class SupportedConfiguration:
             raise AccessCodeError(StatusCode.LARGER_THAN_MAX_LENGTH)
 
 
-def _tlv(type_: int, value: bytes) -> bytes:
+# aiohomekit has a TLV codec too, but it writes everything it handles to the
+# debug log. These payloads contain door codes, so they never go through it.
+
+
+def tlv(type_: int, value: bytes) -> bytes:
     """Encode one TLV8 entry, fragmenting values longer than 255 bytes."""
     if not value:
         return bytes([type_, 0])
@@ -138,13 +146,32 @@ def _tlv(type_: int, value: bytes) -> bytes:
     return out
 
 
+def decode_tlv(data: bytes) -> list[tuple[int, bytes]]:
+    """Decode TLV8, joining consecutive entries of the same type."""
+    data = bytes(data)
+    out: list[tuple[int, bytes]] = []
+    pos = 0
+    while pos < len(data):
+        if pos + 2 > len(data) or pos + 2 + data[pos + 1] > len(data):
+            # no payload in the message: it could contain a code
+            raise MalformedReplyError(f"TLV entry at byte {pos} runs past the end ({len(data)} bytes)")
+        type_, length = data[pos], data[pos + 1]
+        value = data[pos + 2 : pos + 2 + length]
+        if out and out[-1][0] == type_:
+            out[-1] = (type_, out[-1][1] + value)
+        else:
+            out.append((type_, value))
+        pos += 2 + length
+    return out
+
+
 # --------------------------------------------------------------------------
 # Requests
 # --------------------------------------------------------------------------
 
 
 def encode_list_request() -> bytes:
-    return _tlv(T_OPERATION, bytes([Operation.LIST]))
+    return tlv(T_OPERATION, bytes([Operation.LIST]))
 
 
 def encode_identifier(identifier: int, width: int = 4) -> bytes:
@@ -158,8 +185,8 @@ def encode_identifier(identifier: int, width: int = 4) -> bytes:
 
 
 def encode_read_request(identifiers: list[int], width: int = 4) -> bytes:
-    inner = [_tlv(T_REQUEST, _tlv(T_IDENTIFIER, encode_identifier(i, width))) for i in identifiers]
-    return _tlv(T_OPERATION, bytes([Operation.READ])) + SEPARATOR.join(inner)
+    inner = [tlv(T_REQUEST, tlv(T_IDENTIFIER, encode_identifier(i, width))) for i in identifiers]
+    return tlv(T_OPERATION, bytes([Operation.READ])) + SEPARATOR.join(inner)
 
 
 def encode_read_request_one(identifier: int, width: int = 4) -> bytes:
@@ -168,14 +195,12 @@ def encode_read_request_one(identifier: int, width: int = 4) -> bytes:
 
 
 def encode_add_request(code: str) -> bytes:
-    return _tlv(T_OPERATION, bytes([Operation.ADD])) + _tlv(
-        T_REQUEST, _tlv(T_ACCESS_CODE, code.encode("ascii"))
-    )
+    return tlv(T_OPERATION, bytes([Operation.ADD])) + tlv(T_REQUEST, tlv(T_ACCESS_CODE, code.encode("ascii")))
 
 
 def encode_remove_request(identifier: int, width: int = 4) -> bytes:
-    return _tlv(T_OPERATION, bytes([Operation.REMOVE])) + _tlv(
-        T_REQUEST, _tlv(T_IDENTIFIER, encode_identifier(identifier, width))
+    return tlv(T_OPERATION, bytes([Operation.REMOVE])) + tlv(
+        T_REQUEST, tlv(T_IDENTIFIER, encode_identifier(identifier, width))
     )
 
 
@@ -193,30 +218,30 @@ def decode_response(data: bytes) -> tuple[Operation | None, list[AccessCode]]:
     operation: Operation | None = None
     codes: list[AccessCode] = []
 
-    for type_, value in TLV.decode_bytes(bytes(data)):
+    for type_, value in decode_tlv(data):
         if type_ == T_OPERATION and value:
             try:
                 operation = Operation(value[0])
             except ValueError:
                 operation = None
         elif type_ == T_RESPONSE:
-            codes.append(_decode_entry(bytes(value)))
+            codes.append(_decode_entry(value))
 
     return operation, codes
 
 
 def _decode_entry(buf: bytes) -> AccessCode:
-    fields = dict(TLV.decode_bytes(buf))
-    identifier = fields.get(T_IDENTIFIER, b"\x00")
+    fields = dict(decode_tlv(buf))
+    raw_identifier = fields.get(T_IDENTIFIER)
     raw_code = fields.get(T_ACCESS_CODE)
     raw_flags = fields.get(T_FLAGS)
     raw_status = fields.get(T_STATUS)
 
     return AccessCode(
-        identifier=int.from_bytes(bytes(identifier), "little"),
-        code=bytes(raw_code).decode("ascii", errors="replace") if raw_code else None,
-        flags=int.from_bytes(bytes(raw_flags), "little") if raw_flags is not None else None,
-        status=_status(bytes(raw_status)[0]) if raw_status else None,
+        identifier=int.from_bytes(raw_identifier, "little") if raw_identifier else None,
+        code=raw_code.decode("ascii", errors="replace") if raw_code else None,
+        flags=int.from_bytes(raw_flags, "little") if raw_flags is not None else None,
+        status=_status(raw_status[0]) if raw_status else None,
     )
 
 
@@ -228,11 +253,11 @@ def _status(value: int) -> StatusCode:
 
 
 def decode_supported_configuration(data: bytes) -> SupportedConfiguration:
-    fields = dict(TLV.decode_bytes(bytes(data)))
+    fields = dict(decode_tlv(data))
 
     def num(key: int, default: int) -> int:
         raw = fields.get(key)
-        return int.from_bytes(bytes(raw), "little") if raw else default
+        return int.from_bytes(raw, "little") if raw else default
 
     return SupportedConfiguration(
         character_set=num(T_CHARACTER_SET, 1),  # 1 = arabic numerals

@@ -36,8 +36,16 @@ from homeassistant.helpers.selector import (
 )
 import voluptuous as vol
 
-from .client import inventory
-from .const import CONF_CODE, CONF_HKID, CONF_LABEL, DOMAIN, SUBENTRY_CODE
+from .client import LockRefusedError, inventory
+from .const import (
+    ATTR_IDENTIFIER,
+    CONF_CODE,
+    CONF_HKID,
+    CONF_LABEL,
+    DOMAIN,
+    MIN_SCAN_INTERVAL,
+    SUBENTRY_CODE,
+)
 from .coordinator import AccessCodeCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -105,12 +113,16 @@ class AccessCodeOptionsFlow(OptionsFlow):
     """Polling is opt-in; 0 means refresh only after changes we make."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None:
-            return self.async_create_entry(data={CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL])})
-
+        errors: dict[str, str] = {}
         current = self.config_entry.options.get(
             CONF_SCAN_INTERVAL, self.config_entry.data.get(CONF_SCAN_INTERVAL, 0)
         )
+        if user_input is not None:
+            current = int(user_input[CONF_SCAN_INTERVAL])
+            if current == 0 or current >= MIN_SCAN_INTERVAL:
+                return self.async_create_entry(data={CONF_SCAN_INTERVAL: current})
+            errors[CONF_SCAN_INTERVAL] = "too_short"
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -122,6 +134,8 @@ class AccessCodeOptionsFlow(OptionsFlow):
                     )
                 }
             ),
+            errors=errors,
+            description_placeholders={"minimum": str(MIN_SCAN_INTERVAL)},
         )
 
 
@@ -157,24 +171,25 @@ class CodeSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             label = user_input[CONF_LABEL].strip()
             code = user_input[CONF_CODE].strip()
-            # Adding refreshes the coordinator, which would otherwise adopt the
-            # new identifier as "Code N" before we can title it.
-            coordinator.suppress_adoption = True
             try:
-                entry = await coordinator.client.add_code(code)
-                await coordinator.async_refresh()
-            except HomeAssistantError as err:
-                # Never surface the message verbatim: it can quote the code back.
+                added = await coordinator.async_add_code(code, will_be_named=True)
+            except LockRefusedError as err:
                 errors[CONF_CODE] = "rejected"
                 _LOGGER.debug("Could not add access code: %s", err)
+            except HomeAssistantError as err:
+                # The lock may still have stored it, if only the reply got lost.
+                errors["base"] = "cannot_connect"
+                _LOGGER.debug("Could not add access code: %s", err)
             else:
+                try:
+                    await coordinator.async_refresh()
+                finally:
+                    coordinator.being_named.discard(added.identifier)
                 return self.async_create_entry(
-                    title=label or f"Code {entry.identifier}",
-                    data={"identifier": entry.identifier},
-                    unique_id=f"{self._get_entry().data[CONF_HKID]}:{entry.identifier}",
+                    title=label or f"Code {added.identifier}",
+                    data={ATTR_IDENTIFIER: added.identifier},
+                    unique_id=f"{self._get_entry().data[CONF_HKID]}:{added.identifier}",
                 )
-            finally:
-                coordinator.suppress_adoption = False
 
         return self.async_show_form(
             step_id="user",

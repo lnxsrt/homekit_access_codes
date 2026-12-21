@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from aiohomekit.model import Accessories
-from aiohomekit.protocol.tlv import HAP_TLV, TLV
+from aiohomekit.protocol.tlv import HAP_TLV
 from homeassistant.components.homekit_controller.const import IDENTIFIER_ACCESSORY_ID, KNOWN_DEVICES
 from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant
@@ -77,27 +77,29 @@ class FakeLock:
     def __init__(self) -> None:
         self.codes: dict[int, str] = {}
         self.state = 0
+        self.reuse_identifiers = False
+        self.refuse_removals = False
         self.requests: list[tuple[int, bytes]] = []
 
     def supported_configuration(self) -> bytes:
         return (
-            ac._tlv(1, b"\x01")
-            + ac._tlv(2, b"\x04")
-            + ac._tlv(3, b"\x08")
-            + ac._tlv(4, (50).to_bytes(2, "little"))
+            ac.tlv(1, b"\x01")
+            + ac.tlv(2, b"\x04")
+            + ac.tlv(3, b"\x08")
+            + ac.tlv(4, (50).to_bytes(2, "little"))
         )
 
     def handle(self, payload: bytes) -> bytes:
-        fields = TLV.decode_bytes(payload)
-        op = ac.Operation(bytes(fields[0][1])[0])
+        fields = ac.decode_tlv(payload)
+        op = ac.Operation(fields[0][1][0])
         self.requests.append((op, payload))
-        requests = [dict(TLV.decode_bytes(bytes(v))) for t, v in fields if t == ac.T_REQUEST]
+        requests = [dict(ac.decode_tlv(v)) for t, v in fields if t == ac.T_REQUEST]
 
         def ident(i: int) -> bytes:
-            return ac._tlv(ac.T_IDENTIFIER, i.to_bytes(4, "little"))
+            return ac.tlv(ac.T_IDENTIFIER, i.to_bytes(4, "little"))
 
         def status(s: ac.StatusCode) -> bytes:
-            return ac._tlv(ac.T_STATUS, bytes([s]))
+            return ac.tlv(ac.T_STATUS, bytes([s]))
 
         entries: list[bytes] = []
         if op == ac.Operation.LIST:
@@ -108,6 +110,8 @@ class FakeLock:
                 entries = [status(ac.StatusCode.DUPLICATE_CODE)]
             else:
                 new_id = max(self.codes, default=0) + 1
+                if self.reuse_identifiers:
+                    new_id = next(i for i in range(1, 100) if i not in self.codes)
                 self.codes[new_id] = code
                 self.state += 1
                 entries = [ident(new_id) + status(ac.StatusCode.SUCCESS)]
@@ -115,22 +119,30 @@ class FakeLock:
             raw = bytes(requests[0][ac.T_IDENTIFIER])
             identifier = int.from_bytes(raw, "little")
             if len(raw) != 4 or identifier not in self.codes:
-                entries = [ac._tlv(ac.T_IDENTIFIER, raw) + status(ac.StatusCode.DOES_NOT_EXIST)]
+                entries = [ac.tlv(ac.T_IDENTIFIER, raw) + status(ac.StatusCode.DOES_NOT_EXIST)]
             elif op == ac.Operation.READ:
                 entries = [
                     ident(identifier)
-                    + ac._tlv(ac.T_ACCESS_CODE, self.codes[identifier].encode())
+                    + ac.tlv(ac.T_ACCESS_CODE, self.codes[identifier].encode())
                     + status(ac.StatusCode.SUCCESS)
                 ]
+            elif self.refuse_removals:
+                entries = [ident(identifier) + status(ac.StatusCode.INVALID_REQUEST)]
             else:
                 del self.codes[identifier]
                 self.state += 1
                 entries = [ident(identifier) + status(ac.StatusCode.SUCCESS)]
 
-        body = ac._tlv(ac.T_OPERATION, bytes([op])) + ac.SEPARATOR.join(
-            ac._tlv(ac.T_RESPONSE, e) for e in entries
+        body = ac.tlv(ac.T_OPERATION, bytes([op])) + ac.SEPARATOR.join(
+            ac.tlv(ac.T_RESPONSE, e) for e in entries
         )
         return body
+
+
+def _answer(lock: FakeLock, body: bytes) -> bytes:
+    request = dict(ac.decode_tlv(body))
+    assert request[HAP_TLV.kTLVHAPParamParamReturnResponse] == b"\x01"
+    return ac.tlv(HAP_TLV.kTLVHAPParamValue, lock.handle(request[HAP_TLV.kTLVHAPParamValue]))
 
 
 class FakeEncryptionContext:
@@ -139,10 +151,7 @@ class FakeEncryptionContext:
 
     async def post_all(self, opcode: Any, iids: list[int], data: list[bytes]) -> list[bytes]:
         assert iids == [CONTROL_IID]
-        request = dict(TLV.decode_bytes(bytes(data[0])))
-        assert bytes(request[HAP_TLV.kTLVHAPParamParamReturnResponse]) == b"\x01"
-        response = self.lock.handle(bytes(request[HAP_TLV.kTLVHAPParamValue]))
-        return [TLV.encode_list([(HAP_TLV.kTLVHAPParamValue, response)])]
+        return [_answer(self.lock, data[0])]
 
 
 class FakeCoAPPairing:
@@ -151,9 +160,12 @@ class FakeCoAPPairing:
         self.accessories = accs
         self.transport = SimpleNamespace(value="coap")
         self.connection = SimpleNamespace(enc_ctx=FakeEncryptionContext(lock))
+        self.error: Exception | None = None
 
     async def _ensure_connected(self) -> None:
         await asyncio.sleep(0)
+        if self.error:
+            raise self.error
 
     async def get_characteristics(self, chars: Any) -> dict[tuple[int, int], dict[str, Any]]:
         out = {}
@@ -163,6 +175,34 @@ class FakeCoAPPairing:
             elif iid == STATE_IID:
                 out[(aid, iid)] = {"value": self.lock.state}
         return out
+
+
+class FakeBlePairing(FakeCoAPPairing):
+    """The parts of aiohomekit's BlePairing the Bluetooth path uses."""
+
+    def __init__(self, lock: FakeLock, accs: Accessories) -> None:
+        super().__init__(lock, accs)
+        self.transport = SimpleNamespace(value="ble")
+        self.connection = None
+        self._operation_lock = asyncio.Lock()
+        self._shutdown = False
+        self._restore_pending = False
+        self.restored = 0
+
+    async def _populate_accessories_and_characteristics(self) -> None:
+        assert self._operation_lock.locked()
+        self._restore_pending = True
+
+    async def _async_request(self, opcode: Any, char: Any, data: bytes) -> bytes:
+        assert self._operation_lock.locked()
+        assert char.iid == CONTROL_IID
+        if self.error:
+            raise self.error
+        return _answer(self.lock, data)
+
+    async def _async_restore_subscriptions(self) -> None:
+        self._restore_pending = False
+        self.restored += 1
 
 
 @pytest.fixture
